@@ -1,0 +1,28 @@
+# Data never goes to GitHub: raw HTML, posting text, gold set.
+# data/ also protects itself with data/.gitignore.
+data/*
+!data/.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# LaTeX build files
+report/*.aux
+report/*.fdb_latexmk
+report/*.fls
+report/*.log
+report/*.out
+report/*.toc
+report/*.synctex.gz
+
+# Operating system and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

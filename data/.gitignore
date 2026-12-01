@@ -1,0 +1,3 @@
+# Everything in data/ stays out of git, even if the root .gitignore is edited.
+*
+!.gitignore
