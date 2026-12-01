@@ -11,12 +11,18 @@ By default this reads ``data/raw/{itviec,topdev}`` and writes:
 The extractor deliberately keeps source identifiers and raw page text so that
 every extracted record can be checked against its HTML. It does not infer
 missing values or extract normalized skills; those should be separate steps.
+
+Only posting pages are read: files whose name starts with "_" (listing pages and
+batch metadata) are skipped, and when data/manifest.csv sits next to the raw
+folder only the pages it marks "ok" are kept. Postings dated outside
+--from-year..--to-year are left out of postings.csv and listed in the audit.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import html as html_lib
 import json
 import re
 from dataclasses import dataclass, field
@@ -43,6 +49,9 @@ JOB_CONTAINER_HINTS = (
     "responsibilit", "vacancy", "position",
 )
 WHITESPACE_RE = re.compile(r"\s+")
+TAG_RE = re.compile(r"<[^>]*>")
+DIGIT_RE = re.compile(r"\d")
+FIRST_YEAR, LAST_YEAR = 2020, 2026
 
 
 @dataclass
@@ -218,6 +227,82 @@ def text_value(value: Any) -> str:
     return ""
 
 
+def html_to_text(value: Any) -> str:
+    """Plain text of an HTML fragment such as the JSON-LD description."""
+    if not isinstance(value, str):
+        return text_value(value)
+    # Unescape twice: some boards escape the markup itself (&lt;p&gt;).
+    text = html_lib.unescape(value)
+    text = TAG_RE.sub(" ", text)
+    return clean_text(html_lib.unescape(text))
+
+
+def _number(value: Any) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f"{value:,.0f}"
+    return clean_text(str(value)) if isinstance(value, str) else ""
+
+
+def salary_text(value: Any) -> str:
+    """The salary as the posting states it, or "" when it shows no figure.
+
+    ITviec puts phrases such as "You'll love it" or "Negotiable" in place of a
+    hidden salary; those are not salaries.
+    """
+    if not isinstance(value, dict):
+        text = text_value(value)
+        return text if DIGIT_RE.search(text) else ""
+    currency = text_value(value.get("currency"))
+    inner = value.get("value")
+    unit = ""
+    if isinstance(inner, dict):
+        unit = text_value(inner.get("unitText"))
+        low, high = _number(inner.get("minValue")), _number(inner.get("maxValue"))
+        if low or high:
+            amount = f"{low} - {high}" if low and high and low != high else (low or high)
+        else:
+            amount = _number(inner.get("value"))
+    else:
+        amount = _number(inner)
+    if not DIGIT_RE.search(amount):
+        return ""
+    if currency and currency.lower() not in amount.lower():
+        amount = f"{amount} {currency}"
+    return f"{amount} / {unit.lower()}" if unit else amount
+
+
+def _addresses(value: Any) -> list[dict[str, Any]]:
+    """The PostalAddress objects inside a jobLocation value."""
+    if isinstance(value, list):
+        return [address for item in value for address in _addresses(item)]
+    if not isinstance(value, dict):
+        return []
+    if "address" in value:
+        return _addresses(value["address"])
+    return [value]
+
+
+def location_parts(value: Any) -> dict[str, str]:
+    """City, district and street address of every place, joined with "; "."""
+    cities, districts, streets, places = [], [], [], []
+    for address in _addresses(value):
+        if isinstance(address, str):
+            streets.append(clean_text(address))
+            places.append(clean_text(address))
+            continue
+        city = text_value(address.get("addressRegion"))
+        district = text_value(address.get("addressLocality"))
+        street = text_value(address.get("streetAddress"))
+        for found, items in ((city, cities), (district, districts), (street, streets)):
+            if found and found not in items:
+                items.append(found)
+        place = ", ".join(part for part in (district, city) if part)
+        if place and place not in places:
+            places.append(place)
+    return {"location": "; ".join(places), "city": "; ".join(cities),
+            "district": "; ".join(districts), "street_address": "; ".join(streets)}
+
+
 def parse_page(path: Path) -> dict[str, str]:
     # utf-8-sig also handles a BOM; replacement keeps one malformed byte from
     # aborting the whole batch. Original HTML is never modified.
@@ -227,19 +312,21 @@ def parse_page(path: Path) -> dict[str, str]:
         parser.feed(html)
         parser.close()
     except Exception as exc:  # keep the batch moving; audit records the error
-        return {"page_title": "", "meta_description": "", "job_text": "",
+        return {"title": "", "meta_description": "", "job_text": "",
                 "jobposting_jsonld": "", "extraction_status": f"parse_error: {exc}"}
 
     job = jsonld_job(parser)
     title_node = next((n for n in walk(parser.root) if n.tag == "title"), None)
     page_title = node_text(title_node, skip_ignored=False) if title_node else ""
     title = text_value(job.get("title")) or parser.meta.get("og:title", "") or page_title
-    description = text_value(job.get("description"))
+    description = html_to_text(job.get("description"))
     meta_description = (parser.meta.get("description", "")
                         or parser.meta.get("og:description", ""))
-    location = text_value(job.get("jobLocation")) or text_value(job.get("jobLocationType"))
+    location = location_parts(job.get("jobLocation"))
+    if not location["location"]:
+        location["location"] = text_value(job.get("jobLocationType"))
     company = text_value(job.get("hiringOrganization"))
-    salary = text_value(job.get("baseSalary"))
+    salary = salary_text(job.get("baseSalary"))
     text = best_job_text(parser.root)
 
     # Titles often carry a useful expired/closed marker. Keep the raw page text
@@ -252,7 +339,7 @@ def parse_page(path: Path) -> dict[str, str]:
     return {
         "title": title,
         "company": company,
-        "location": location,
+        **location,
         "posted_date": text_value(job.get("datePosted")),
         "valid_through": text_value(job.get("validThrough")),
         "employment_type": text_value(job.get("employmentType")),
@@ -302,6 +389,30 @@ def source_for(path: Path, raw_root: Path) -> str:
     return relative.parts[0] if relative.parts else "unknown"
 
 
+def _shown_path(path: Path) -> str:
+    try:
+        return str(path.relative_to(PROJECT_ROOT))
+    except ValueError:  # a raw folder outside the project
+        return str(path)
+
+
+def read_manifest(raw_root: Path) -> dict[tuple[str, str], str] | None:
+    """Status of every page in data/manifest.csv, keyed by (source, file stem).
+
+    Returns None when there is no manifest next to the raw folder.
+    """
+    path = raw_root.parent / "manifest.csv"
+    if not path.is_file():
+        return None
+    with path.open("r", encoding="utf-8-sig", newline="") as stream:
+        return {(row["source"], Path(row["file"]).stem): row["status"]
+                for row in csv.DictReader(stream)}
+
+
+def in_years(posted: str, first: int, last: int) -> bool:
+    return bool(re.match(r"\d{4}", posted)) and first <= int(posted[:4]) <= last
+
+
 def make_record(
     path: Path,
     index: dict[str, str],
@@ -322,7 +433,7 @@ def make_record(
         "source": source,
         "batch": path.parent.name,
         "job_id": job_id,
-        "html_file": str(path.relative_to(PROJECT_ROOT)),
+        "html_file": _shown_path(path),
         "url": url,
         "captured_at": index.get("captured", "") or log.get("archived_at", ""),
         "wanted": index.get("wanted", ""),
@@ -333,11 +444,13 @@ def make_record(
 
 POSTING_FIELDS = [
     "posting_id", "source", "batch", "job_id", "html_file", "url",
-    "captured_at", "wanted", "fetch_status", "title", "company", "location",
+    "captured_at", "wanted", "fetch_status", "title", "company", "location", "city",
+    "district", "street_address",
     "posted_date", "valid_through", "employment_type", "salary", "status_hint",
     "description", "meta_description", "job_text", "jobposting_jsonld", "extraction_status",
 ]
-AUDIT_FIELDS = ["posting_id", "source", "html_file", "extraction_status", "fetch_status"]
+AUDIT_FIELDS = ["posting_id", "source", "html_file", "posted_date", "extraction_status",
+                "fetch_status", "kept"]
 
 
 def write_csv(path: Path, rows: list[dict[str, str]], fields: list[str]) -> None:
@@ -348,10 +461,14 @@ def write_csv(path: Path, rows: list[dict[str, str]], fields: list[str]) -> None
         writer.writerows(rows)
 
 
-def extract(raw_roots: list[Path], output_root: Path, sources: list[str]) -> tuple[int, int]:
+def extract(raw_roots: list[Path], output_root: Path, sources: list[str],
+            first_year: int = FIRST_YEAR, last_year: int = LAST_YEAR) -> tuple[int, int]:
     postings: list[dict[str, str]] = []
+    audit: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
+    not_ok = 0
     for raw_root in raw_roots:
+        manifest = read_manifest(raw_root)
         for source in sources:
             source_root = raw_root / source
             if not source_root.exists():
@@ -360,7 +477,9 @@ def extract(raw_roots: list[Path], output_root: Path, sources: list[str]) -> tup
             # Read each batch's metadata once instead of reopening a large index
             # file for every individual HTML page.
             for batch_dir in sorted(p for p in source_root.rglob("*") if p.is_dir()):
-                html_files = sorted(batch_dir.glob("*.html"))
+                # Names starting with "_" are listing pages and batch files, not postings.
+                html_files = sorted(p for p in batch_dir.glob("*.html")
+                                    if not p.name.startswith("_"))
                 if not html_files:
                     continue
                 indexes = read_indexes(batch_dir)
@@ -369,20 +488,30 @@ def extract(raw_roots: list[Path], output_root: Path, sources: list[str]) -> tup
                     identity = (source, html_path.stem)
                     if identity in seen:
                         continue
+                    if manifest is not None and manifest.get(identity) != "ok":
+                        not_ok += 1  # an error or a duplicate copy in the manifest
+                        continue
                     seen.add(identity)
-                    postings.append(make_record(
+                    record = make_record(
                         html_path,
                         indexes.get(html_path.stem, {}),
                         logs.get(html_path.stem, {}),
                         raw_root,
-                    ))
+                    )
+                    kept = in_years(record.get("posted_date", ""), first_year, last_year)
+                    audit.append({**record, "kept": "yes" if kept else "outside_years"})
+                    if kept:
+                        postings.append(record)
 
     postings_path = output_root / "postings.csv"
     audit_path = output_root / "extraction_audit.csv"
     write_csv(postings_path, postings, POSTING_FIELDS)
-    write_csv(audit_path, postings, AUDIT_FIELDS)
+    write_csv(audit_path, audit, AUDIT_FIELDS)
     failed = sum(row["extraction_status"] != "ok" for row in postings)
-    print(f"Extracted {len(postings):,} pages; {failed:,} need review.")
+    print(f"Extracted {len(postings):,} postings dated {first_year}-{last_year}; "
+          f"{failed:,} need review.")
+    print(f"Left out: {len(audit) - len(postings):,} outside those years, "
+          f"{not_ok:,} not marked ok in the manifest.")
     print(f"Postings: {postings_path}")
     print(f"Audit:    {audit_path}")
     return len(postings), failed
@@ -396,8 +525,13 @@ def main() -> None:
                         help=f"output folder (default: {OUTPUT_ROOT})")
     parser.add_argument("--sources", nargs="+", default=["itviec", "topdev"],
                         help="source folder names to process")
+    parser.add_argument("--from-year", type=int, default=FIRST_YEAR,
+                        help=f"first posting year kept (default: {FIRST_YEAR})")
+    parser.add_argument("--to-year", type=int, default=LAST_YEAR,
+                        help=f"last posting year kept (default: {LAST_YEAR})")
     args = parser.parse_args()
-    extract([p.resolve() for p in args.raw], args.output.resolve(), args.sources)
+    extract([p.resolve() for p in args.raw], args.output.resolve(), args.sources,
+            args.from_year, args.to_year)
 
 
 if __name__ == "__main__":
