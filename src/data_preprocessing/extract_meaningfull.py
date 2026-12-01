@@ -25,6 +25,7 @@ import csv
 import html as html_lib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -52,6 +53,19 @@ WHITESPACE_RE = re.compile(r"\s+")
 TAG_RE = re.compile(r"<[^>]*>")
 DIGIT_RE = re.compile(r"\d")
 FIRST_YEAR, LAST_YEAR = 2020, 2026
+# City names as the boards write them, after accents and case are removed, mapped
+# to one spelling. Names not listed keep their own spelling without "Tỉnh"/"Thành phố".
+CITY_NAMES = {
+    "ho chi minh": "Hồ Chí Minh", "tp ho chi minh": "Hồ Chí Minh",
+    "hcm": "Hồ Chí Minh", "tp hcm": "Hồ Chí Minh", "saigon": "Hồ Chí Minh",
+    "sai gon": "Hồ Chí Minh", "thu duc": "Hồ Chí Minh",
+    "ha noi": "Hà Nội", "hanoi": "Hà Nội",
+    "da nang": "Đà Nẵng", "danang": "Đà Nẵng",
+    "others": "Khác", "other": "Khác", "khac": "Khác",
+    "remote": "Remote",
+    "not available": "", "n/a": "",
+}
+CITY_PREFIXES = ("thanh pho ", "tp. ", "tp ", "tinh ")
 
 
 @dataclass
@@ -271,6 +285,31 @@ def salary_text(value: Any) -> str:
     return f"{amount} / {unit.lower()}" if unit else amount
 
 
+def _plain(value: str) -> str:
+    """Lower case without Vietnamese accents: "Thành phố Hà Nội" -> "thanh pho ha noi"."""
+    value = unicodedata.normalize("NFD", value.replace("đ", "d").replace("Đ", "D"))
+    value = "".join(char for char in value if unicodedata.category(char) != "Mn")
+    return clean_text(value.lower().replace(",", " "))
+
+
+def normalize_city(name: str) -> str:
+    """One spelling per city: "Ha Noi" and "Thành phố Hà Nội" both become "Hà Nội"."""
+    name = clean_text(name)
+    key = _plain(name)
+    if key in CITY_NAMES:
+        return CITY_NAMES[key]
+    for prefix in CITY_PREFIXES:
+        if key.startswith(prefix):
+            rest = key[len(prefix):]
+            if rest in CITY_NAMES:
+                return CITY_NAMES[rest]
+            if rest == "khac":  # "Thành phố khác": another city
+                return "Khác"
+            # Keep the board's own spelling of the name, without the prefix.
+            return name[len(name) - len(rest):].strip() if len(name) >= len(rest) else name
+    return name
+
+
 def _addresses(value: Any) -> list[dict[str, Any]]:
     """The PostalAddress objects inside a jobLocation value."""
     if isinstance(value, list):
@@ -290,8 +329,13 @@ def location_parts(value: Any) -> dict[str, str]:
             streets.append(clean_text(address))
             places.append(clean_text(address))
             continue
-        city = text_value(address.get("addressRegion"))
+        city = normalize_city(text_value(address.get("addressRegion")))
         district = text_value(address.get("addressLocality"))
+        if _plain(district) in ("not available", "n/a"):
+            district = ""
+        if not city and district:
+            # Some postings name only the district; keep the city when it gives one away.
+            city = normalize_city(district) if _plain(district).endswith("thu duc") else ""
         street = text_value(address.get("streetAddress"))
         for found, items in ((city, cities), (district, districts), (street, streets)):
             if found and found not in items:

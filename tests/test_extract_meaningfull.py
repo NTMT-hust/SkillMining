@@ -56,11 +56,30 @@ class HelperTest(unittest.TestCase):
                                            "addressRegion": "Ho Chi Minh"}},
             {"@type": "Place", "address": {"addressRegion": "Ha Noi"}},
         ])
-        self.assertEqual(parts["location"], "Thu Duc, Ho Chi Minh; Ha Noi")
-        self.assertEqual(parts["city"], "Ho Chi Minh; Ha Noi")
+        self.assertEqual(parts["location"], "Thu Duc, Hồ Chí Minh; Hà Nội")
+        self.assertEqual(parts["city"], "Hồ Chí Minh; Hà Nội")
         self.assertEqual(parts["district"], "Thu Duc")
         self.assertEqual(parts["street_address"], "lau 12A, 258 Nam Ky Khoi Nghia")
         self.assertNotIn("Place", parts["location"])
+
+    def test_city_names_get_one_spelling(self):
+        cases = {
+            "Hồ Chí Minh": "Hồ Chí Minh", "Ho Chi Minh": "Hồ Chí Minh",
+            "Thành phố Hồ Chí Minh": "Hồ Chí Minh", "TP HCM": "Hồ Chí Minh",
+            "Ha Noi": "Hà Nội", "Hà Nội": "Hà Nội", "Da Nang": "Đà Nẵng",
+            "Thành phố khác": "Khác", "Others": "Khác", "Remote": "Remote",
+            "Tỉnh Bình Dương": "Bình Dương", "Tỉnh Khánh Hòa": "Khánh Hòa",
+            "Not Available": "", "": "",
+        }
+        for raw, expected in cases.items():
+            self.assertEqual(em.normalize_city(raw), expected, raw)
+
+    def test_location_uses_the_normalized_city(self):
+        parts = em.location_parts([{"address": {"addressLocality": "Not Available",
+                                                "addressRegion": "Ho Chi Minh"}},
+                                   {"address": {"addressLocality": "Thành phố Thủ Đức"}}])
+        self.assertEqual(parts["city"], "Hồ Chí Minh")
+        self.assertEqual(parts["location"], "Hồ Chí Minh; Thành phố Thủ Đức, Hồ Chí Minh")
 
     def test_description_loses_markup_and_entities(self):
         text = em.html_to_text('<br>Thu nh&#7853;p l&ecirc;n<li style="x">SQL</li>'
@@ -102,8 +121,8 @@ class ExtractTest(unittest.TestCase):
         [row] = self.read("postings.csv")
         self.assertEqual(row["job_id"], "business-analyst-1234")
         self.assertEqual(row["salary"], "")
-        self.assertEqual(row["city"], "Ha Noi")
-        self.assertEqual(row["location"], "Cau Giay, Ha Noi")
+        self.assertEqual(row["city"], "Hà Nội")
+        self.assertEqual(row["location"], "Cau Giay, Hà Nội")
         self.assertEqual(row["description"], "Write SQL")
         audit = {row["posting_id"]: row["kept"] for row in self.read("extraction_audit.csv")}
         self.assertEqual(audit, {"itviec:business-analyst-1234": "yes",
