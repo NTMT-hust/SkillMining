@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "src" / "data_preprocessing" / "extract_meaningfull.py"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "src" / "data_preprocessing" / "extract_meaningfull.py"
 spec = importlib.util.spec_from_file_location("extract_meaningfull", SCRIPT)
 em = importlib.util.module_from_spec(spec)
 sys.modules["extract_meaningfull"] = em

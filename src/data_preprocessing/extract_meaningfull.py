@@ -26,11 +26,11 @@ import html as html_lib
 import json
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Iterable
-
+from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_RAW_ROOTS = [PROJECT_ROOT / "data" / "raw"]
@@ -376,7 +376,8 @@ def parse_page(path: Path) -> dict[str, str]:
     # Titles often carry a useful expired/closed marker. Keep the raw page text
     # too; this status is only a transparent keyword hint, not a legal status.
     status = ""
-    status_match = re.search(r"\b(expired|closed|filled|đã hết hạn|hết hạn)\b", title + " " + text, re.I)
+    status_match = re.search(r"\b(expired|closed|filled|đã hết hạn|hết hạn)\b",
+                             title + " " + text, re.I)
     if status_match:
         status = status_match.group(1)
 
@@ -564,7 +565,8 @@ def extract(raw_roots: list[Path], output_root: Path, sources: list[str],
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw", type=Path, nargs="+", default=DEFAULT_RAW_ROOTS,
-                        help="one or more raw folders; defaults to data/raw or all data/raw-*/raw folders")
+                        help="one or more raw folders; defaults to data/raw or all "
+                        "data/raw-*/raw folders")
     parser.add_argument("--output", type=Path, default=OUTPUT_ROOT,
                         help=f"output folder (default: {OUTPUT_ROOT})")
     parser.add_argument("--sources", nargs="+", default=["itviec", "topdev"],
