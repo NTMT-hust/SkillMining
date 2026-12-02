@@ -25,6 +25,7 @@ import csv
 import html as html_lib
 import json
 import re
+import sys
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -33,6 +34,9 @@ from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 DEFAULT_RAW_ROOTS = [PROJECT_ROOT / "data" / "raw"]
 # Some downloaded datasets are split into folders such as
 # data/raw-<archive-id>-001/raw and ...-002/raw. Use all parts by default.
@@ -194,22 +198,10 @@ def best_job_text(root: Node) -> str:
 
 
 def find_jobposting(value: Any) -> dict[str, Any] | None:
-    """Find a Schema.org JobPosting object inside JSON-LD structures."""
-    if isinstance(value, list):
-        for item in value:
-            found = find_jobposting(item)
-            if found:
-                return found
-    elif isinstance(value, dict):
-        kind = value.get("@type", "")
-        kinds = kind if isinstance(kind, list) else [kind]
-        if any(str(k).lower() == "jobposting" for k in kinds):
-            return value
-        for child in value.values():
-            found = find_jobposting(child)
-            if found:
-                return found
-    return None
+    """Compatibility wrapper for the shared Schema.org JobPosting lookup."""
+    from skillmining.parse.jobposting import find_job_posting_data
+
+    return find_job_posting_data(value)
 
 
 def jsonld_job(parser: PageParser) -> dict[str, Any]:
@@ -252,7 +244,7 @@ def html_to_text(value: Any) -> str:
 
 
 def _number(value: Any) -> str:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if isinstance(value, int | float) and not isinstance(value, bool):
         return f"{value:,.0f}"
     return clean_text(str(value)) if isinstance(value, str) else ""
 
@@ -506,6 +498,56 @@ def write_csv(path: Path, rows: list[dict[str, str]], fields: list[str]) -> None
         writer.writerows(rows)
 
 
+def _extract_source(
+    raw_root: Path,
+    source: str,
+    manifest: dict[tuple[str, str], str] | None,
+    first_year: int,
+    last_year: int,
+    seen: set[tuple[str, str]],
+) -> tuple[list[dict[str, str]], list[dict[str, str]], int]:
+    """Extract one source tree and return kept rows, audit rows, and manifest skips."""
+    postings: list[dict[str, str]] = []
+    audit: list[dict[str, str]] = []
+    not_ok = 0
+    source_root = raw_root / source
+    if not source_root.exists():
+        print(f"Skip missing source folder: {source_root}")
+        return postings, audit, not_ok
+
+    for batch_dir in sorted(path for path in source_root.rglob("*") if path.is_dir()):
+        html_files = sorted(
+            path for path in batch_dir.glob("*.html") if not path.name.startswith("_")
+        )
+        if not html_files:
+            continue
+
+        # Read batch metadata once, even when a batch contains many posting pages.
+        indexes = read_indexes(batch_dir)
+        logs = read_fetch_logs(batch_dir)
+        for html_path in html_files:
+            identity = (source, html_path.stem)
+            if identity in seen:
+                continue
+            if manifest is not None and manifest.get(identity) != "ok":
+                not_ok += 1
+                continue
+
+            seen.add(identity)
+            record = make_record(
+                html_path,
+                indexes.get(html_path.stem, {}),
+                logs.get(html_path.stem, {}),
+                raw_root,
+            )
+            kept = in_years(record.get("posted_date", ""), first_year, last_year)
+            audit.append({**record, "kept": "yes" if kept else "outside_years"})
+            if kept:
+                postings.append(record)
+
+    return postings, audit, not_ok
+
+
 def extract(raw_roots: list[Path], output_root: Path, sources: list[str],
             first_year: int = FIRST_YEAR, last_year: int = LAST_YEAR) -> tuple[int, int]:
     postings: list[dict[str, str]] = []
@@ -515,38 +557,12 @@ def extract(raw_roots: list[Path], output_root: Path, sources: list[str],
     for raw_root in raw_roots:
         manifest = read_manifest(raw_root)
         for source in sources:
-            source_root = raw_root / source
-            if not source_root.exists():
-                print(f"Skip missing source folder: {source_root}")
-                continue
-            # Read each batch's metadata once instead of reopening a large index
-            # file for every individual HTML page.
-            for batch_dir in sorted(p for p in source_root.rglob("*") if p.is_dir()):
-                # Names starting with "_" are listing pages and batch files, not postings.
-                html_files = sorted(p for p in batch_dir.glob("*.html")
-                                    if not p.name.startswith("_"))
-                if not html_files:
-                    continue
-                indexes = read_indexes(batch_dir)
-                logs = read_fetch_logs(batch_dir)
-                for html_path in html_files:
-                    identity = (source, html_path.stem)
-                    if identity in seen:
-                        continue
-                    if manifest is not None and manifest.get(identity) != "ok":
-                        not_ok += 1  # an error or a duplicate copy in the manifest
-                        continue
-                    seen.add(identity)
-                    record = make_record(
-                        html_path,
-                        indexes.get(html_path.stem, {}),
-                        logs.get(html_path.stem, {}),
-                        raw_root,
-                    )
-                    kept = in_years(record.get("posted_date", ""), first_year, last_year)
-                    audit.append({**record, "kept": "yes" if kept else "outside_years"})
-                    if kept:
-                        postings.append(record)
+            source_postings, source_audit, skipped = _extract_source(
+                raw_root, source, manifest, first_year, last_year, seen
+            )
+            postings.extend(source_postings)
+            audit.extend(source_audit)
+            not_ok += skipped
 
     postings_path = output_root / "postings.csv"
     audit_path = output_root / "extraction_audit.csv"

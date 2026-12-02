@@ -3,12 +3,15 @@ name = "skillmining"
 version = "0.1.0"
 description = "Skill demand in Vietnam's IT and Business Analyst job postings (IT4868 Web Mining)"
 requires-python = ">=3.11"
-# The collection kit uses the standard library only, so every team member can run
-# it right after cloning. Analysis dependencies are added with the later work packages.
+# Collection, M1 dictionary matching, statistical CRF, BIO splitting, and RQ4
+# evaluation use the standard library only, so CI and fresh clones work immediately.
 dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+ml = ["torch>=2.2", "transformers>=4.40"]
+zeroshot = ["torch>=2.2", "gliner>=0.2.10"]
+vi = ["pyvi>=0.1.1"]
 
 [build-system]
 requires = ["setuptools>=68"]

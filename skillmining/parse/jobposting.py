@@ -186,19 +186,29 @@ def _loads(raw: str) -> object:
 def _nodes(node: object) -> Iterator[dict]:
     if isinstance(node, dict):
         yield node
-        yield from _nodes(node.get("@graph"))
+        for value in node.values():
+            yield from _nodes(value)
     elif isinstance(node, list):
         for item in node:
             yield from _nodes(item)
 
 
+def find_job_posting_data(value: object) -> dict | None:
+    """Find the first Schema.org JobPosting object in decoded JSON-LD data."""
+    for node in _nodes(value):
+        kind = node.get("@type")
+        kinds = kind if isinstance(kind, list) else [kind]
+        if any(str(item).lower() == "jobposting" for item in kinds):
+            return node
+    return None
+
+
 def find_job_posting(page: str) -> dict | None:
     """Return the first JSON-LD object of type JobPosting in the page, if any."""
     for match in _LD_SCRIPT.finditer(page):
-        for node in _nodes(_loads(match.group(1))):
-            kind = node.get("@type")
-            if kind == "JobPosting" or (isinstance(kind, list) and "JobPosting" in kind):
-                return node
+        node = find_job_posting_data(_loads(match.group(1)))
+        if node is not None:
+            return node
     return None
 
 
