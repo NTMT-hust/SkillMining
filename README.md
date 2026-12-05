@@ -54,3 +54,6 @@ pip install -e ".[zeroshot]"  # GLiNER zero-shot span probe
 
 See `docs/analysis_plan.md` for BIO schemas, posting-disjoint split rules,
 model configurations, and reproducible commands for RQ1–RQ4.
+
+For LLM-assisted span labeling (LLM decides labels; code handles input,
+validation, BIO conversion, and output), see `docs/llm_annotation.md`.

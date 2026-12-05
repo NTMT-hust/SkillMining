@@ -3,10 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from skillmining.collect import manifest
-from skillmining.collect.archive import ARCHIVE, archive, index_url, read_index
-from skillmining.collect.batch import BatchError
-from skillmining.collect.crawl import Response
+from model.skillmining.collect import manifest
+from model.skillmining.collect.archive import ARCHIVE, archive, index_url, read_index
+from model.skillmining.collect.batch import BatchError
+from model.skillmining.collect.crawl import Response
 
 from .helpers import job_posting, plain_page
 
