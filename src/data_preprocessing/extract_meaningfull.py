@@ -199,7 +199,7 @@ def best_job_text(root: Node) -> str:
 
 def find_jobposting(value: Any) -> dict[str, Any] | None:
     """Compatibility wrapper for the shared Schema.org JobPosting lookup."""
-    from skillmining.parse.jobposting import find_job_posting_data
+    from model.skillmining.parse.jobposting import find_job_posting_data
 
     return find_job_posting_data(value)
 
